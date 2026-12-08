@@ -1,270 +1,601 @@
-import React, { useState } from 'react';
-import { API_ENDPOINTS } from '../../config/api.config';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  BookOpen,
+  ClipboardCheck,
+  GraduationCap,
+  Users,
+  BarChart3,
+  Upload,
+  ShieldCheck,
+  PlusCircle,
+  RefreshCw,
+  Menu,
+} from 'lucide-react';
+import { API_ENDPOINTS, apiRequest, fetchWithTimeout } from '../../config/api.config';
 import type { IAuthUser } from '../auth/domain/auth.types';
-import { captureTwoWebcamFrames } from '../auth/strategies/FacialAuthStrategy';
+import {
+  CollapsibleSidebar,
+  type ISidebarNavItem,
+} from './components/CollapsibleSidebar';
+import { BiometricSecurityPanel } from './components/BiometricSecurityPanel';
 
 interface IRoleDashboardProps {
   user: IAuthUser;
   onLogout: () => void;
 }
 
-function base64UrlToBuffer(base64url: string): ArrayBuffer {
-  const padding = '='.repeat((4 - (base64url.length % 4)) % 4);
-  const base64 = (base64url + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = window.atob(base64);
-  const buffer = new ArrayBuffer(raw.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return buffer;
+interface CourseItem {
+  id: string;
+  code: string;
+  title: string;
+  credits?: number;
+  department?: string;
+  semester?: string;
+  capacity?: number;
+  status?: string;
+  teacher_id?: string;
 }
 
-function bufferToBase64Url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+interface EnrollmentItem {
+  id: string;
+  course_id: string;
+  student_id: string;
+  status: string;
+  created_at?: string;
 }
-
-const ROLE_CONFIG = {
-  etudiant: {
-    badge: 'Espace Étudiant • FS-UY1',
-    title: 'Tableau de bord Étudiant',
-    subtitle: 'Suivi académique, unités d’enseignement (UE), notes et inscriptions.',
-    cards: [
-      { title: 'Mes Cours & UE', desc: 'Consulter les supports de cours, emplois du temps et crédits ECTS.' },
-      { title: 'Mes Inscriptions', desc: 'Vérifier le statut de vos inscriptions administratives et pédagogiques.' },
-      { title: 'Relevés & Notes', desc: 'Accéder aux résultats de contrôle continu et examens finaux.' },
-    ],
-  },
-  enseignant: {
-    badge: 'Corps Enseignant • FS-UY1',
-    title: 'Tableau de bord Enseignant',
-    subtitle: 'Gestion des cours dispensés, listes d’étudiants inscrits et évaluations.',
-    cards: [
-      { title: 'Mes Enseignements', desc: 'Gérer vos matières, volumes horaires et ressources pédagogiques.' },
-      { title: 'Saisie des Notes', desc: 'Publier et valider les notes de CC et d’examens par UE.' },
-      { title: 'Listes des Étudiants', desc: 'Consulter les effectifs inscrits à vos unités d’enseignement.' },
-    ],
-  },
-  admin: {
-    badge: 'Administration & Scolarité • FS-UY1',
-    title: 'Tableau de bord Administration',
-    subtitle: 'Pilotage des comptes utilisateurs, importations CSV et supervision des services.',
-    cards: [
-      { title: 'Gestion des Utilisateurs', desc: 'Administrer les comptes étudiants, enseignants et droits d’accès.' },
-      { title: 'Validation Inscriptions', desc: 'Superviser les dossiers d’inscription et affectations de filières.' },
-      { title: 'Catalogue Académique', desc: 'Configurer les départements, niveaux et unités d’enseignement.' },
-    ],
-  },
-} as const;
 
 export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout }) => {
-  const [bioStatus, setBioStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [bioLoading, setBioLoading] = useState<'webauthn' | 'face' | null>(null);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [activeTab, setActiveTab] = useState<string>('overview');
 
-  const config = ROLE_CONFIG[user.role];
+  // États de données réelles issues des microservices
+  const [courses, setCourses] = useState<CourseItem[]>([]);
+  const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
+  const [courseStudents, setCourseStudents] = useState<Record<string, unknown>[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [adminStats, setAdminStats] = useState<Record<string, unknown> | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const handleEnrollWebAuthn = async () => {
-    setBioStatus(null);
-    setBioLoading('webauthn');
-    try {
-      const token = localStorage.getItem('uy1_access_token');
-      const optRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/webauthn/register/options`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const rawOptions = await optRes.json();
-      if (!optRes.ok) {
-        throw new Error(rawOptions.detail || 'Impossible d’initialiser l’enrôlement empreinte.');
+  // Formulaire création de cours (Admin)
+  const [newCourse, setNewCourse] = useState({
+    code: '',
+    title: '',
+    credits: 6,
+    department: 'Informatique',
+    semester: 'S1',
+    capacity: 120,
+  });
+
+  // Import CSV étudiants (Admin)
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvDefaultPwd, setCsvDefaultPwd] = useState('Campus2026!');
+
+  const navItemsByRole: Record<IAuthUser['role'], ISidebarNavItem[]> = {
+    etudiant: [
+      { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
+      { id: 'courses', label: 'Catalogue des UE', icon: BookOpen, badge: 'ACTIF' },
+      { id: 'enrollments', label: 'Mes Inscriptions', icon: ClipboardCheck, hasNotificationDot: true },
+      { id: 'grades', label: 'Notes & Résultats', icon: GraduationCap },
+      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+    ],
+    enseignant: [
+      { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
+      { id: 'courses', label: 'Mes Enseignements', icon: BookOpen },
+      { id: 'students', label: 'Étudiants inscrits', icon: Users, hasNotificationDot: true },
+      { id: 'grades', label: 'Évaluations & Notes', icon: GraduationCap },
+      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+    ],
+    admin: [
+      { id: 'overview', label: 'Supervision', icon: BarChart3 },
+      { id: 'courses', label: 'Gestion des UE', icon: BookOpen, badge: 'CRUD' },
+      { id: 'import', label: 'Import Étudiants CSV', icon: Upload },
+      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+    ],
+  };
+
+  const roleLabels: Record<IAuthUser['role'], string> = {
+    etudiant: 'Espace Étudiant',
+    enseignant: 'Corps Enseignant',
+    admin: 'Administration FS-UY1',
+  };
+
+  const loadDashboardData = useCallback(async () => {
+    setLoadingData(true);
+    setFeedback(null);
+
+    // 1. Charger les cours depuis course-service
+    const coursesRes = await apiRequest<CourseItem[] | { items?: CourseItem[] }>(
+      API_ENDPOINTS.COURSES_BASE_URL
+    );
+    if (coursesRes.ok && coursesRes.data) {
+      const list = Array.isArray(coursesRes.data)
+        ? coursesRes.data
+        : coursesRes.data.items ?? [];
+      setCourses(list);
+      if (list.length > 0 && !selectedCourseId) {
+        setSelectedCourseId(list[0].id);
       }
+    }
 
-      const opts =
-        typeof rawOptions.optionsJson === 'string'
-          ? JSON.parse(rawOptions.optionsJson)
-          : rawOptions;
-
-      const publicKey: PublicKeyCredentialCreationOptions = {
-        challenge: base64UrlToBuffer(opts.challenge),
-        rp: opts.rp,
-        user: {
-          id: base64UrlToBuffer(opts.user.id),
-          name: opts.user.name,
-          displayName: opts.user.displayName,
-        },
-        pubKeyCredParams: opts.pubKeyCredParams,
-        timeout: opts.timeout ?? 60000,
-        authenticatorSelection: opts.authenticatorSelection,
-        attestation: opts.attestation ?? 'none',
-      };
-
-      const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
-      if (!cred) throw new Error('Enregistrement empreinte annulé.');
-
-      const attResp = cred.response as AuthenticatorAttestationResponse;
-      const payload = {
-        id: cred.id,
-        rawId: bufferToBase64Url(cred.rawId),
-        type: cred.type,
-        response: {
-          clientDataJSON: bufferToBase64Url(attResp.clientDataJSON),
-          attestationObject: bufferToBase64Url(attResp.attestationObject),
-        },
-      };
-
-      const verifyRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/webauthn/register/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ credential: payload }),
-      });
-      const verifyData = await verifyRes.json();
-      if (!verifyRes.ok) {
-        throw new Error(verifyData.detail || 'Échec de l’enregistrement biométrique.');
+    // 2. Données spécifiques au rôle
+    if (user.role === 'etudiant') {
+      const enrRes = await apiRequest<EnrollmentItem[] | { enrollments?: EnrollmentItem[] }>(
+        `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/student/${encodeURIComponent(user.id)}`
+      );
+      if (enrRes.ok && enrRes.data) {
+        const list = Array.isArray(enrRes.data)
+          ? enrRes.data
+          : enrRes.data.enrollments ?? [];
+        setEnrollments(list);
       }
+    } else if (user.role === 'admin') {
+      const statsRes = await apiRequest<Record<string, unknown>>(
+        `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/stats`
+      );
+      if (statsRes.ok && statsRes.data) {
+        setAdminStats(statsRes.data);
+      }
+    }
 
-      setBioStatus({
-        type: 'ok',
-        text: 'Empreinte digitale / Passkey enregistrée avec succès ! Vous pouvez désormais vous connecter sans mot de passe.',
-      });
-    } catch (err) {
-      setBioStatus({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erreur lors de l’enrôlement WebAuthn.',
-      });
-    } finally {
-      setBioLoading(null);
+    setLoadingData(false);
+  }, [user.id, user.role, selectedCourseId]);
+
+  useEffect(() => {
+    loadDashboardData();
+  }, [loadDashboardData]);
+
+  const handleLoadCourseStudents = async (courseId: string) => {
+    setSelectedCourseId(courseId);
+    if (!courseId) return;
+    setLoadingData(true);
+    const res = await apiRequest<Record<string, unknown>[] | { students?: Record<string, unknown>[] }>(
+      `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/course/${encodeURIComponent(courseId)}/students`
+    );
+    if (res.ok && res.data) {
+      setCourseStudents(Array.isArray(res.data) ? res.data : res.data.students ?? []);
+    } else {
+      setCourseStudents([]);
+    }
+    setLoadingData(false);
+  };
+
+  const handleEnrollCourse = async (courseId: string) => {
+    setFeedback(null);
+    const res = await apiRequest(`${API_ENDPOINTS.ENROLLMENTS_BASE_URL}`, {
+      method: 'POST',
+      body: JSON.stringify({ course_id: courseId, student_id: user.id }),
+    });
+    if (res.ok) {
+      setFeedback({ type: 'ok', text: 'Inscription enregistrée avec succès !' });
+      loadDashboardData();
+    } else {
+      setFeedback({ type: 'err', text: res.error || 'Impossible de finaliser l’inscription.' });
     }
   };
 
-  const handleEnrollFace = async () => {
-    setBioStatus(null);
-    setBioLoading('face');
-    try {
-      const token = localStorage.getItem('uy1_access_token');
-      const { frame1, frame2 } = await captureTwoWebcamFrames();
+  const handleCancelEnrollment = async (enrollmentId: string) => {
+    setFeedback(null);
+    const res = await apiRequest(`${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/${enrollmentId}/cancel`, {
+      method: 'PUT',
+    });
+    if (res.ok) {
+      setFeedback({ type: 'ok', text: 'Inscription annulée.' });
+      loadDashboardData();
+    } else {
+      setFeedback({ type: 'err', text: res.error || 'Échec de l’annulation.' });
+    }
+  };
 
-      const res = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/face/enroll`, {
+  const handleCreateCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    const res = await apiRequest(`${API_ENDPOINTS.COURSES_BASE_URL}`, {
+      method: 'POST',
+      body: JSON.stringify(newCourse),
+    });
+    if (res.ok) {
+      setFeedback({ type: 'ok', text: `UE ${newCourse.code} créée avec succès.` });
+      setNewCourse({
+        code: '',
+        title: '',
+        credits: 6,
+        department: 'Informatique',
+        semester: 'S1',
+        capacity: 120,
+      });
+      loadDashboardData();
+    } else {
+      setFeedback({ type: 'err', text: res.error || 'Erreur lors de la création du cours.' });
+    }
+  };
+
+  const handleImportCsv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvFile) return;
+    setFeedback(null);
+    const token = localStorage.getItem('uy1_access_token');
+    const formData = new FormData();
+    formData.append('file', csvFile);
+    formData.append('default_password', csvDefaultPwd);
+
+    try {
+      const res = await fetchWithTimeout(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/admin/import-students`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          image_base64: frame1,
-          frame_2_base64: frame2,
-          consent_given: true,
-        }),
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || 'Échec de l’enregistrement facial.');
+        setFeedback({ type: 'err', text: data.detail || 'Erreur lors de l’import CSV.' });
+      } else {
+        setFeedback({
+          type: 'ok',
+          text: `Import CSV terminé : ${JSON.stringify(data)}`,
+        });
+        setCsvFile(null);
       }
-
-      setBioStatus({
-        type: 'ok',
-        text: 'Modèle facial chiffré et enregistré avec succès ! Vous pouvez désormais utiliser l’onglet Visage à la connexion.',
-      });
-    } catch (err) {
-      setBioStatus({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erreur lors de l’enrôlement facial.',
-      });
-    } finally {
-      setBioLoading(null);
+    } catch {
+      setFeedback({ type: 'err', text: 'Impossible de contacter le service d’importation.' });
     }
   };
 
+  const navItems = navItemsByRole[user.role];
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="bg-slate-900 text-white border-b border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-              {config.badge}
-            </span>
-            <h1 className="text-lg sm:text-xl font-bold">CampusConnect • FS-UY1</h1>
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="text-right">
-              <p className="text-sm font-semibold">{user.fullName || user.matriculeOrEmail}</p>
-              <p className="text-xs text-slate-400 font-mono">{user.matriculeOrEmail}</p>
-            </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      {/* Barre latérale rétractable (Pliée = w-16, Dépliée = w-64) */}
+      <CollapsibleSidebar
+        items={navItems}
+        activeId={activeTab}
+        expanded={sidebarExpanded}
+        onToggleExpand={() => setSidebarExpanded((prev) => !prev)}
+        onSelect={setActiveTab}
+        onLogout={onLogout}
+        roleTitle={roleLabels[user.role]}
+      />
+
+      {/* Zone de contenu principale décalée de la largeur du rail (pl-16 permanent, lg:pl-64 si déplié) */}
+      <div
+        className={`flex-1 min-w-0 pl-16 transition-all duration-200 ${
+          sidebarExpanded ? 'lg:pl-64' : 'lg:pl-16'
+        }`}
+      >
+        {/* Barre supérieure légère */}
+        <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={onLogout}
-              className="px-4 py-2 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              onClick={() => setSidebarExpanded((prev) => !prev)}
+              className="sm:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+              aria-label="Ouvrir le menu"
             >
-              Déconnexion
+              <Menu className="w-5 h-5" />
             </button>
+            <div className="truncate">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                {roleLabels[user.role]}
+              </span>
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                {navItems.find((i) => i.id === activeTab)?.label ?? 'Tableau de bord'}
+              </h1>
+            </div>
           </div>
-        </div>
-      </header>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
-          <h2 className="text-2xl font-bold text-slate-900">{config.title}</h2>
-          <p className="text-sm text-slate-600 mt-1">{config.subtitle}</p>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={loadDashboardData}
+              disabled={loadingData}
+              title="Actualiser les données"
+              className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
+            </button>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
-            {config.cards.map((card) => (
-              <div
-                key={card.title}
-                className="p-5 rounded-xl bg-slate-50 border border-slate-200/80 hover:border-emerald-600/40 transition-colors"
-              >
-                <h3 className="font-bold text-slate-900">{card.title}</h3>
-                <p className="text-xs sm:text-sm text-slate-600 mt-1.5">{card.desc}</p>
-              </div>
-            ))}
+            <div className="text-right hidden sm:block">
+              <p className="text-xs font-bold text-slate-900">{user.fullName || user.matriculeOrEmail}</p>
+              <p className="text-[11px] font-mono text-slate-500">{user.matriculeOrEmail}</p>
+            </div>
           </div>
-        </section>
+        </header>
 
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
-          <h3 className="text-lg font-bold text-slate-900">
-            Sécurité & Authentification Biométrique
-          </h3>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Enregistrez votre empreinte digitale (Passkey) ou votre visage sur votre compte pour vos prochaines connexions.
-          </p>
-
-          {bioStatus && (
+        {/* Contenu dynamique selon la section sélectionnée */}
+        <main className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+          {feedback && (
             <div
-              className={`mt-4 p-3.5 rounded-xl text-xs sm:text-sm border ${
-                bioStatus.type === 'ok'
+              className={`p-3.5 rounded-xl text-xs sm:text-sm border ${
+                feedback.type === 'ok'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : 'bg-red-50 border-red-200 text-red-700'
               }`}
             >
-              {bioStatus.text}
+              {feedback.text}
             </div>
           )}
 
-          <div className="mt-5 flex flex-wrap gap-3">
-            <button
-              type="button"
-              disabled={bioLoading !== null}
-              onClick={handleEnrollWebAuthn}
-              className="px-5 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-            >
-              {bioLoading === 'webauthn'
-                ? 'Enregistrement empreinte...'
-                : 'Enregistrer mon empreinte / Passkey'}
-            </button>
+          {/* VUE D'ENSEMBLE */}
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
+                  Bienvenue, {user.fullName || user.matriculeOrEmail}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                  Portail numérique unifié de la Faculté des Sciences — Université de Yaoundé I.
+                </p>
 
-            <button
-              type="button"
-              disabled={bioLoading !== null}
-              onClick={handleEnrollFace}
-              className="px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <p className="text-xs font-semibold text-slate-500 uppercase">Unités d’Enseignement</p>
+                    <p className="text-2xl font-bold text-slate-900 mt-1">{courses.length}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">Disponibles au catalogue</p>
+                  </div>
+
+                  {user.role === 'etudiant' && (
+                    <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                      <p className="text-xs font-semibold text-emerald-800 uppercase">Mes Inscriptions</p>
+                      <p className="text-2xl font-bold text-emerald-950 mt-1">{enrollments.length}</p>
+                      <p className="text-xs text-emerald-700 mt-0.5">UE actives ce semestre</p>
+                    </div>
+                  )}
+
+                  {user.role === 'admin' && (
+                    <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                      <p className="text-xs font-semibold text-emerald-800 uppercase">Statistiques Inscriptions</p>
+                      <p className="text-sm font-mono text-emerald-950 mt-2">
+                        {adminStats ? JSON.stringify(adminStats) : 'Synchronisé avec enrollment-service'}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <p className="text-xs font-semibold text-slate-500 uppercase">Identifiant UY1</p>
+                    <p className="text-sm font-mono font-bold text-slate-900 mt-1.5 truncate">
+                      {user.matriculeOrEmail}
+                    </p>
+                    <p className="text-xs text-emerald-700 mt-0.5">Session JWT active</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* CATALOGUE / GESTION DES COURS */}
+          {activeTab === 'courses' && (
+            <div className="space-y-6">
+              {user.role === 'admin' && (
+                <form
+                  onSubmit={handleCreateCourse}
+                  className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+                >
+                  <div className="flex items-center gap-2 font-bold text-slate-900">
+                    <PlusCircle className="w-5 h-5 text-emerald-700" />
+                    <h3>Créer une nouvelle Unité d’Enseignement (UE)</h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Code UE (ex: INF301)"
+                      value={newCourse.code}
+                      onChange={(e) => setNewCourse({ ...newCourse, code: e.target.value })}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Intitulé du cours"
+                      value={newCourse.title}
+                      onChange={(e) => setNewCourse({ ...newCourse, title: e.target.value })}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Département"
+                      value={newCourse.department}
+                      onChange={(e) => setNewCourse({ ...newCourse, department: e.target.value })}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      placeholder="Crédits"
+                      value={newCourse.credits}
+                      onChange={(e) => setNewCourse({ ...newCourse, credits: Number(e.target.value) })}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="py-2.5 px-4 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
+                    >
+                      Ajouter l’UE
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+                <h3 className="text-lg font-bold text-slate-900 mb-4">
+                  Unités d’Enseignement ({courses.length})
+                </h3>
+                {courses.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    Aucun cours disponible pour le moment (ou service en cours de démarrage).
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {courses.map((course) => (
+                      <div
+                        key={course.id}
+                        className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-mono text-xs font-bold">
+                              {course.code}
+                            </span>
+                            {course.credits && (
+                              <span className="text-xs text-slate-500">{course.credits} crédits</span>
+                            )}
+                          </div>
+                          <h4 className="font-bold text-slate-900 mt-2">{course.title}</h4>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {course.department || 'Faculté des Sciences'} • {course.semester || 'Semestre actif'}
+                          </p>
+                        </div>
+
+                        {user.role === 'etudiant' && (
+                          <button
+                            type="button"
+                            onClick={() => handleEnrollCourse(course.id)}
+                            className="w-full py-2 px-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            S’inscrire à cette UE
+                          </button>
+                        )}
+
+                        {user.role === 'enseignant' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('students');
+                              handleLoadCourseStudents(course.id);
+                            }}
+                            className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Voir les étudiants inscrits
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* MES INSCRIPTIONS (ÉTUDIANT) */}
+          {activeTab === 'enrollments' && user.role === 'etudiant' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+              <h3 className="text-lg font-bold text-slate-900">
+                Mes Inscriptions Pédagogiques ({enrollments.length})
+              </h3>
+              {enrollments.length === 0 ? (
+                <p className="text-sm text-slate-500">
+                  Vous n’êtes inscrit à aucune UE pour l’instant. Rendez-vous dans « Catalogue des UE ».
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {enrollments.map((enr) => (
+                    <div
+                      key={enr.id}
+                      className="py-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">UE ID : {enr.course_id}</p>
+                        <p className="text-xs text-slate-500">Statut : {enr.status}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelEnrollment(enr.id)}
+                        className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                      >
+                        Annuler l’inscription
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ÉTUDIANTS INSCRITS PAR COURS (ENSEIGNANT) */}
+          {activeTab === 'students' && user.role === 'enseignant' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-lg font-bold text-slate-900">Liste des étudiants inscrits</h3>
+                <select
+                  value={selectedCourseId}
+                  onChange={(e) => handleLoadCourseStudents(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {courseStudents.length === 0 ? (
+                <p className="text-sm text-slate-500">
+                  Aucun étudiant inscrit trouvé pour cette UE.
+                </p>
+              ) : (
+                <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs overflow-x-auto">
+                  {JSON.stringify(courseStudents, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {/* NOTES & RÉSULTATS */}
+          {activeTab === 'grades' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+              <h3 className="text-lg font-bold text-slate-900">Notes & Performances Académiques</h3>
+              <p className="text-sm text-slate-600">
+                Synchronisé avec <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/api/v1/performance</code>. Les relevés apparaîtront dès publication par le jury de département.
+              </p>
+            </div>
+          )}
+
+          {/* IMPORT CSV ÉTUDIANTS (ADMIN) */}
+          {activeTab === 'import' && user.role === 'admin' && (
+            <form
+              onSubmit={handleImportCsv}
+              className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
             >
-              {bioLoading === 'face'
-                ? 'Capture caméra en cours...'
-                : 'Enregistrer mon visage (Caméra)'}
-            </button>
-          </div>
-        </section>
-      </main>
+              <h3 className="text-lg font-bold text-slate-900">
+                Importation en masse des étudiants (CSV)
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600">
+                Téléversez un fichier CSV contenant les colonnes <code className="font-mono">matricule,email,first_name,last_name</code> pour créer automatiquement les comptes dans <code className="font-mono">auth-service</code>.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <input
+                  type="file"
+                  accept=".csv"
+                  required
+                  onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)}
+                  className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-slate-900 file:text-white file:font-semibold"
+                />
+                <input
+                  type="text"
+                  value={csvDefaultPwd}
+                  onChange={(e) => setCsvDefaultPwd(e.target.value)}
+                  placeholder="Mot de passe par défaut"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
+              >
+                Lancer l’importation CSV
+              </button>
+            </form>
+          )}
+
+          {/* SÉCURITÉ & BIOMÉTRIE */}
+          {activeTab === 'security' && <BiometricSecurityPanel user={user} />}
+        </main>
+      </div>
     </div>
   );
 };
