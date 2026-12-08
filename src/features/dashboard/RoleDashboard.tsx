@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Menu,
   UserCheck,
+  KeyRound,
+  Lock,
 } from 'lucide-react';
 import { API_ENDPOINTS, apiRequest, fetchWithTimeout } from '../../config/api.config';
 import type { IAuthUser } from '../auth/domain/auth.types';
@@ -65,13 +67,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
-  const [studentForm, setStudentForm] = useState({
-    first_name: user.fullName.split(' ')[0] || '',
-    last_name: user.fullName.split(' ').slice(1).join(' ') || '',
-    date_of_birth: '',
-    department: 'Informatique',
-    level: 'L3',
-  });
   const [allStudents, setAllStudents] = useState<StudentProfile[]>([]);
   const [courseStudents, setCourseStudents] = useState<Record<string, unknown>[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
@@ -79,6 +74,15 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
   const [loadingData, setLoadingData] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Formulaire changement de mot de passe uniquement
+  const [pwdForm, setPwdForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [pwdLoading, setPwdLoading] = useState(false);
+
+  // Création de cours (Admin)
   const [newCourse, setNewCourse] = useState({
     code: '',
     title: '',
@@ -88,31 +92,31 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     capacity: 120,
   });
 
+  // Import CSV étudiants (Admin)
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [csvDefaultPwd, setCsvDefaultPwd] = useState('Campus2026!');
 
   const navItemsByRole: Record<IAuthUser['role'], ISidebarNavItem[]> = {
     etudiant: [
       { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
-      { id: 'profile', label: 'Mon Dossier Étudiant', icon: UserCheck, badge: 'PROFIL' },
       { id: 'courses', label: 'Catalogue des UE', icon: BookOpen, badge: 'ACTIF' },
       { id: 'enrollments', label: 'Mes Inscriptions', icon: ClipboardCheck, hasNotificationDot: true },
       { id: 'grades', label: 'Notes & Résultats', icon: GraduationCap },
-      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+      { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
     enseignant: [
       { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
       { id: 'courses', label: 'Mes Enseignements', icon: BookOpen },
       { id: 'students', label: 'Étudiants inscrits', icon: Users, hasNotificationDot: true },
       { id: 'grades', label: 'Évaluations & Notes', icon: GraduationCap },
-      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+      { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
     admin: [
       { id: 'overview', label: 'Supervision', icon: BarChart3 },
       { id: 'students', label: 'Annuaire Étudiants', icon: Users },
       { id: 'courses', label: 'Gestion des UE', icon: BookOpen, badge: 'CRUD' },
       { id: 'import', label: 'Import Étudiants CSV', icon: Upload },
-      { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
+      { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
   };
 
@@ -158,13 +162,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
       if (stuRes.ok && stuRes.data) {
         setStudentProfile(stuRes.data);
-        setStudentForm({
-          first_name: stuRes.data.first_name || '',
-          last_name: stuRes.data.last_name || '',
-          date_of_birth: stuRes.data.date_of_birth ? stuRes.data.date_of_birth.slice(0, 10) : '',
-          department: stuRes.data.department || 'Informatique',
-          level: stuRes.data.level || 'L3',
-        });
       }
     } else if (user.role === 'admin') {
       const [statsRes, studentsRes] = await Promise.all([
@@ -182,50 +179,50 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     loadDashboardData();
   }, [loadDashboardData]);
 
-  const handleSaveStudentProfile = async (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
 
-    if (studentProfile) {
-      const res = await apiRequest<StudentProfile>(
-        `${API_ENDPOINTS.STUDENTS_BASE_URL}/${studentProfile.students_id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({
-            first_name: studentForm.first_name,
-            last_name: studentForm.last_name,
-            date_of_birth: studentForm.date_of_birth || null,
-            department: studentForm.department,
-            level: studentForm.level,
-          }),
-        }
-      );
-      if (res.ok && res.data) {
-        setStudentProfile(res.data);
-        setFeedback({ type: 'ok', text: 'Dossier étudiant mis à jour avec succès.' });
-      } else {
-        setFeedback({ type: 'err', text: res.error || 'Échec de la mise à jour du profil.' });
-      }
-    } else {
-      const res = await apiRequest<StudentProfile>(`${API_ENDPOINTS.STUDENTS_BASE_URL}`, {
+    if (pwdForm.newPassword.length < 8) {
+      setFeedback({
+        type: 'err',
+        text: 'Le nouveau mot de passe doit contenir au moins 8 caractères.',
+      });
+      return;
+    }
+
+    if (pwdForm.newPassword !== pwdForm.confirmPassword) {
+      setFeedback({
+        type: 'err',
+        text: 'La confirmation ne correspond pas au nouveau mot de passe.',
+      });
+      return;
+    }
+
+    setPwdLoading(true);
+    const res = await apiRequest<{ message?: string }>(
+      `${API_ENDPOINTS.AUTH_BASE_URL}/auth/change-password`,
+      {
         method: 'POST',
         body: JSON.stringify({
-          user_id: user.id,
-          matricule: user.matriculeOrEmail,
-          first_name: studentForm.first_name || 'Étudiant',
-          last_name: studentForm.last_name || 'UY1',
-          date_of_birth: studentForm.date_of_birth || undefined,
-          department: studentForm.department,
-          level: studentForm.level,
-          status: 'ACTIF',
+          current_password: pwdForm.currentPassword,
+          new_password: pwdForm.newPassword,
         }),
-      });
-      if (res.ok && res.data) {
-        setStudentProfile(res.data);
-        setFeedback({ type: 'ok', text: 'Dossier étudiant initialisé avec succès !' });
-      } else {
-        setFeedback({ type: 'err', text: res.error || 'Impossible de créer le dossier étudiant.' });
       }
+    );
+    setPwdLoading(false);
+
+    if (res.ok) {
+      setFeedback({
+        type: 'ok',
+        text: res.data?.message || 'Votre mot de passe a été modifié avec succès.',
+      });
+      setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    } else {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Impossible de modifier le mot de passe.',
+      });
     }
   };
 
@@ -343,6 +340,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
           sidebarExpanded ? 'lg:pl-64' : 'lg:pl-16'
         }`}
       >
+        {/* Barre supérieure avec accès direct au profil en haut à droite */}
         <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -363,7 +361,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={loadDashboardData}
@@ -374,10 +372,17 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
               <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
             </button>
 
-            <div className="text-right hidden sm:block">
-              <p className="text-xs font-bold text-slate-900">{user.fullName || user.matriculeOrEmail}</p>
+            <button
+              type="button"
+              onClick={() => setActiveTab('security')}
+              title="Consulter mon profil et modifier mon mot de passe"
+              className="text-right px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <p className="text-xs font-bold text-slate-900">
+                {user.fullName || user.matriculeOrEmail}
+              </p>
               <p className="text-[11px] font-mono text-slate-500">{user.matriculeOrEmail}</p>
-            </div>
+            </button>
           </div>
         </header>
 
@@ -414,15 +419,9 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
                   {user.role === 'etudiant' && (
                     <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
-                      <p className="text-xs font-semibold text-emerald-800 uppercase">Dossier Étudiant</p>
-                      <p className="text-lg font-bold text-emerald-950 mt-1">
-                        {studentProfile
-                          ? `${studentProfile.department || 'FS'} • ${studentProfile.level || 'Actif'}`
-                          : 'À compléter'}
-                      </p>
-                      <p className="text-xs text-emerald-700 mt-0.5">
-                        {enrollments.length} inscription(s) enregistrée(s)
-                      </p>
+                      <p className="text-xs font-semibold text-emerald-800 uppercase">Mes Inscriptions</p>
+                      <p className="text-2xl font-bold text-emerald-950 mt-1">{enrollments.length}</p>
+                      <p className="text-xs text-emerald-700 mt-0.5">UE actives ce semestre</p>
                     </div>
                   )}
 
@@ -431,7 +430,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                       <p className="text-xs font-semibold text-emerald-800 uppercase">Effectif Étudiants</p>
                       <p className="text-2xl font-bold text-emerald-950 mt-1">{allStudents.length}</p>
                       <p className="text-xs text-emerald-700 mt-0.5">
-                        {adminStats ? 'Statistiques synchronisées' : 'Dossiers dans student-service'}
+                        {adminStats ? 'Statistiques synchronisées' : 'Dossiers enregistrés'}
                       </p>
                     </div>
                   )}
@@ -441,113 +440,17 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                     <p className="text-sm font-mono font-bold text-slate-900 mt-1.5 truncate">
                       {user.matriculeOrEmail}
                     </p>
-                    <p className="text-xs text-emerald-700 mt-0.5">Session JWT active</p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('security')}
+                      className="text-xs text-emerald-700 hover:underline mt-0.5 cursor-pointer"
+                    >
+                      Gérer mon mot de passe →
+                    </button>
                   </div>
                 </div>
               </div>
             </div>
-          )}
-
-          {/* DOSSIER ÉTUDIANT (student-service) */}
-          {activeTab === 'profile' && user.role === 'etudiant' && (
-            <form
-              onSubmit={handleSaveStudentProfile}
-              className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-lg font-bold text-slate-900">Mon Dossier Étudiant</h3>
-                  <p className="text-xs sm:text-sm text-slate-600">
-                    Synchronisé avec <code className="font-mono text-xs">/students</code>. Le matricule est verrouillé en lecture seule.
-                  </p>
-                </div>
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  {studentProfile?.status || 'ACTIF'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Matricule (Lecture seule)
-                  </label>
-                  <input
-                    type="text"
-                    disabled
-                    value={studentProfile?.matricule || user.matriculeOrEmail}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-600 font-mono text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Date de naissance
-                  </label>
-                  <input
-                    type="date"
-                    value={studentForm.date_of_birth}
-                    onChange={(e) => setStudentForm({ ...studentForm, date_of_birth: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Prénom</label>
-                  <input
-                    type="text"
-                    required
-                    value={studentForm.first_name}
-                    onChange={(e) => setStudentForm({ ...studentForm, first_name: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Nom</label>
-                  <input
-                    type="text"
-                    required
-                    value={studentForm.last_name}
-                    onChange={(e) => setStudentForm({ ...studentForm, last_name: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Département</label>
-                  <input
-                    type="text"
-                    value={studentForm.department}
-                    onChange={(e) => setStudentForm({ ...studentForm, department: e.target.value })}
-                    placeholder="ex: Informatique, Mathématiques, Physique..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Niveau</label>
-                  <select
-                    value={studentForm.level}
-                    onChange={(e) => setStudentForm({ ...studentForm, level: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"
-                  >
-                    <option value="L1">Licence 1 (L1)</option>
-                    <option value="L2">Licence 2 (L2)</option>
-                    <option value="L3">Licence 3 (L3)</option>
-                    <option value="M1">Master 1 (M1)</option>
-                    <option value="M2">Master 2 (M2)</option>
-                    <option value="D">Doctorat</option>
-                  </select>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
-              >
-                {studentProfile ? 'Enregistrer les modifications' : 'Créer mon dossier étudiant'}
-              </button>
-            </form>
           )}
 
           {/* ANNUAIRE ÉTUDIANTS (ADMIN) */}
@@ -557,7 +460,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                 Annuaire des Étudiants ({allStudents.length})
               </h3>
               {allStudents.length === 0 ? (
-                <p className="text-sm text-slate-500">Aucun dossier étudiant trouvé dans student-service.</p>
+                <p className="text-sm text-slate-500">Aucun dossier étudiant trouvé.</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm border-collapse">
@@ -657,7 +560,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                 </h3>
                 {courses.length === 0 ? (
                   <p className="text-sm text-slate-500">
-                    Aucun cours disponible pour le moment (ou service en cours de démarrage).
+                    Aucun cours disponible pour le moment.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -825,8 +728,168 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
             </form>
           )}
 
-          {/* SÉCURITÉ & BIOMÉTRIE */}
-          {activeTab === 'security' && <BiometricSecurityPanel user={user} />}
+          {/* MON PROFIL (LECTURE SEULE) & MODIFICATION DU MOT DE PASSE UNIQUEMENT */}
+          {activeTab === 'security' && (
+            <div className="space-y-6">
+              {/* 1. Informations personnelles en lecture seule */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-slate-100 text-slate-700">
+                      <UserCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-slate-900">Informations du Profil</h3>
+                      <p className="text-xs text-slate-500 flex items-center gap-1">
+                        <Lock className="w-3.5 h-3.5" />
+                        Données administratives verrouillées en lecture seule.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    {roleLabels[user.role]}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">
+                      Matricule / Identifiant
+                    </label>
+                    <input
+                      type="text"
+                      disabled
+                      readOnly
+                      value={studentProfile?.matricule || user.matriculeOrEmail}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono text-sm cursor-not-allowed"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">
+                      Nom complet
+                    </label>
+                    <input
+                      type="text"
+                      disabled
+                      readOnly
+                      value={
+                        studentProfile
+                          ? `${studentProfile.first_name} ${studentProfile.last_name}`.trim()
+                          : user.fullName || user.matriculeOrEmail
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 text-sm cursor-not-allowed"
+                    />
+                  </div>
+
+                  {user.role === 'etudiant' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-500 mb-1">
+                          Département
+                        </label>
+                        <input
+                          type="text"
+                          disabled
+                          readOnly
+                          value={studentProfile?.department || 'Faculté des Sciences'}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 text-sm cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-500 mb-1">
+                          Niveau académique
+                        </label>
+                        <input
+                          type="text"
+                          disabled
+                          readOnly
+                          value={studentProfile?.level || 'Non renseigné'}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 text-sm cursor-not-allowed"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. Seule modification autorisée : le mot de passe */}
+              <form
+                onSubmit={handleChangePassword}
+                className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-50 text-emerald-800">
+                    <KeyRound className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-900">Modifier mon mot de passe</h3>
+                    <p className="text-xs text-slate-500">
+                      Seul le mot de passe peut être modifié depuis votre espace personnel (minimum 8 caractères).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Ancien mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={pwdForm.currentPassword}
+                      onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })}
+                      placeholder="••••••••"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Nouveau mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={pwdForm.newPassword}
+                      onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
+                      placeholder="Min. 8 caractères"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Confirmer le mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={pwdForm.confirmPassword}
+                      onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
+                      placeholder="Répétez le nouveau"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={pwdLoading}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {pwdLoading ? 'Mise à jour...' : 'Mettre à jour le mot de passe'}
+                </button>
+              </form>
+
+              {/* 3. Authentification biométrique (Empreinte & Visage) */}
+              <BiometricSecurityPanel user={user} />
+            </div>
+          )}
         </main>
       </div>
     </div>
