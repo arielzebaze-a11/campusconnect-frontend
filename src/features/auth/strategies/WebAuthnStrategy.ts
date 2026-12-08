@@ -36,34 +36,49 @@ export class WebAuthnStrategy implements IAuthenticationStrategy {
   readonly label = 'Empreinte Digitale / Passkey';
 
   async authenticate(credentials: IAuthCredentials): Promise<IAuthResult> {
-    const identifier = credentials.identifier.trim();
+    const email = credentials.identifier.trim().toLowerCase();
 
     if (!window.PublicKeyCredential) {
       return {
         success: false,
-        error: 'WebAuthn n’est pas supporté ou nécessite HTTPS sur mobile.',
+        error: 'WebAuthn n’est pas supporté sur ce navigateur ou nécessite HTTPS.',
       };
     }
 
     try {
-      const query = identifier ? `?identifier=${encodeURIComponent(identifier)}` : '';
+      const query = email ? `?email=${encodeURIComponent(email)}` : '';
       const optRes = await fetch(
         `${API_ENDPOINTS.AUTH_BASE_URL}/auth/webauthn/login/options${query}`,
         { method: 'POST' }
       );
-      const options = await optRes.json();
+      const rawOptions = await optRes.json();
 
       if (!optRes.ok) {
-        return { success: false, error: options.detail || 'Impossible d’initialiser WebAuthn.' };
+        return {
+          success: false,
+          error: rawOptions.detail || 'Impossible d’initialiser la session biométrique.',
+        };
+      }
+
+      const parsedOptions =
+        typeof rawOptions.optionsJson === 'string'
+          ? JSON.parse(rawOptions.optionsJson)
+          : rawOptions;
+
+      if (!parsedOptions?.challenge) {
+        return {
+          success: false,
+          error: 'Challenge WebAuthn manquant dans la réponse du serveur.',
+        };
       }
 
       const publicKey: PublicKeyCredentialRequestOptions = {
-        challenge: base64UrlToBuffer(options.challenge),
-        timeout: options.timeout ?? 60000,
-        rpId: options.rpId,
-        userVerification: options.userVerification ?? 'preferred',
-        allowCredentials: (options.allowCredentials || []).map(
-          (cred: { id: string; type: PublicKeyCredentialType }) => ({
+        challenge: base64UrlToBuffer(parsedOptions.challenge),
+        timeout: parsedOptions.timeout ?? 60000,
+        rpId: parsedOptions.rpId,
+        userVerification: parsedOptions.userVerification ?? 'preferred',
+        allowCredentials: (parsedOptions.allowCredentials || []).map(
+          (cred: { id: string; type?: PublicKeyCredentialType }) => ({
             id: base64UrlToBuffer(cred.id),
             type: cred.type || 'public-key',
           })
@@ -92,18 +107,24 @@ export class WebAuthnStrategy implements IAuthenticationStrategy {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          identifier: identifier || null,
+          email: email || rawOptions.email || null,
           credential: credentialPayload,
         }),
       });
       const verifyData = await verifyRes.json();
 
       if (!verifyRes.ok) {
-        return { success: false, error: verifyData.detail || 'Empreinte non reconnue.' };
+        return {
+          success: false,
+          error: verifyData.detail || 'Empreinte non reconnue. Enregistrez d’abord votre appareil depuis votre espace.',
+        };
       }
 
       const accessToken: string = verifyData.access_token;
       localStorage.setItem('uy1_access_token', accessToken);
+      if (verifyData.refresh_token) {
+        localStorage.setItem('uy1_refresh_token', verifyData.refresh_token);
+      }
 
       const meRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -118,7 +139,7 @@ export class WebAuthnStrategy implements IAuthenticationStrategy {
           matriculeOrEmail: userData.matricule || userData.email,
           fullName: `${userData.first_name} ${userData.last_name}`.trim(),
           role: mapBackendRole(userData.role),
-          mustChangePassword: Boolean(userData.must_change_password),
+          mustChangePassword: false,
         },
       };
     } catch (err) {

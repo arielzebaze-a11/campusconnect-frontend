@@ -1,4 +1,4 @@
-import { API_ENDPOINTS } from '../../../config/api.config';
+import { API_ENDPOINTS, fetchWithTimeout } from '../../../config/api.config';
 import type { UserRolePreview } from '../../showcase/domain/showcase.types';
 import type {
   AuthMethod,
@@ -30,7 +30,7 @@ export class PasswordAuthStrategy implements IAuthenticationStrategy {
     }
 
     try {
-      const loginRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/login`, {
+      const loginRes = await fetchWithTimeout(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -58,7 +58,7 @@ export class PasswordAuthStrategy implements IAuthenticationStrategy {
         localStorage.setItem('uy1_refresh_token', loginData.refresh_token);
       }
 
-      const meRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/me`, {
+      const meRes = await fetchWithTimeout(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
 
@@ -79,10 +79,16 @@ export class PasswordAuthStrategy implements IAuthenticationStrategy {
           matriculeOrEmail: userData.matricule || userData.email,
           fullName: `${userData.first_name} ${userData.last_name}`.trim(),
           role: mapBackendRole(userData.role),
-          mustChangePassword: Boolean(userData.must_change_password),
+          mustChangePassword: false,
         },
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return {
+          success: false,
+          error: 'Le serveur Render met du temps à se réveiller (délai dépassé). Réessayez dans quelques secondes.',
+        };
+      }
       return {
         success: false,
         error: `Impossible de joindre le service d'authentification (${API_ENDPOINTS.AUTH_BASE_URL}).`,
