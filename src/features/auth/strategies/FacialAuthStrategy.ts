@@ -1,4 +1,4 @@
-import { API_ENDPOINTS } from '../../../config/api.config';
+import { API_ENDPOINTS, fetchWithTimeout } from '../../../config/api.config';
 import type { UserRolePreview } from '../../showcase/domain/showcase.types';
 import type {
   AuthMethod,
@@ -14,21 +14,45 @@ function mapBackendRole(backendRole: string): UserRolePreview {
   return 'etudiant';
 }
 
+function stripDataUrlPrefix(dataUrl: string): string {
+  const idx = dataUrl.indexOf(',');
+  return idx !== -1 ? dataUrl.slice(idx + 1) : dataUrl;
+}
+
 export async function captureTwoWebcamFrames(): Promise<{ frame1: string; frame2: string }> {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
     audio: false,
   });
 
+  // Superposition d'aperçu caméra en direct pour que l'utilisateur voie son cadrage et bouge légèrement
+  const overlay = document.createElement('div');
+  overlay.style.cssText =
+    'position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.85);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;color:#fff;font-family:sans-serif;';
+
+  const title = document.createElement('p');
+  title.textContent = 'Placez votre visage dans le cadre et bougez légèrement la tête...';
+  title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:12px;text-align:center;';
+
+  const video = document.createElement('video');
+  video.srcObject = stream;
+  video.muted = true;
+  video.playsInline = true;
+  video.style.cssText =
+    'width:100%;max-width:360px;border-radius:16px;border:3px solid #10b981;transform:scaleX(-1);background:#000;';
+
+  const status = document.createElement('p');
+  status.textContent = 'Initialisation de la caméra...';
+  status.style.cssText = 'font-size:13px;color:#6ee7b7;margin-top:10px;';
+
+  overlay.append(title, video, status);
+  document.body.appendChild(overlay);
+
   try {
-    const video = document.createElement('video');
-    video.srcObject = stream;
-    video.muted = true;
-    video.playsInline = true;
     await video.play();
 
     await new Promise<void>((resolve) => {
-      if (video.readyState >= 2) resolve();
+      if (video.readyState >= 2 && video.videoWidth > 0) resolve();
       else video.onloadeddata = () => resolve();
     });
 
@@ -38,17 +62,21 @@ export async function captureTwoWebcamFrames(): Promise<{ frame1: string; frame2
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Contexte graphique indisponible.');
 
-    await new Promise((r) => setTimeout(r, 350));
+    // Laisser le temps à l'exposition auto de la webcam de se stabiliser
+    status.textContent = 'Capture 1/2 en cours...';
+    await new Promise((r) => setTimeout(r, 1100));
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const frame1 = canvas.toDataURL('image/jpeg', 0.85);
+    const frame1 = stripDataUrlPrefix(canvas.toDataURL('image/jpeg', 0.85));
 
-    await new Promise((r) => setTimeout(r, 450));
+    status.textContent = 'Capture 2/2 (vérification de vivacité)...';
+    await new Promise((r) => setTimeout(r, 900));
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const frame2 = canvas.toDataURL('image/jpeg', 0.85);
+    const frame2 = stripDataUrlPrefix(canvas.toDataURL('image/jpeg', 0.85));
 
     return { frame1, frame2 };
   } finally {
     stream.getTracks().forEach((track) => track.stop());
+    overlay.remove();
   }
 }
 
@@ -76,7 +104,7 @@ export class FacialAuthStrategy implements IAuthenticationStrategy {
     try {
       const { frame1, frame2 } = await captureTwoWebcamFrames();
 
-      const loginRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/face/login`, {
+      const loginRes = await fetchWithTimeout(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/face/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -104,7 +132,7 @@ export class FacialAuthStrategy implements IAuthenticationStrategy {
         localStorage.setItem('uy1_refresh_token', loginData.refresh_token);
       }
 
-      const meRes = await fetch(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/me`, {
+      const meRes = await fetchWithTimeout(`${API_ENDPOINTS.AUTH_BASE_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       const userData = await meRes.json();
