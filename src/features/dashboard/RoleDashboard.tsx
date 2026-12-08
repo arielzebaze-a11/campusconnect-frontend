@@ -11,6 +11,7 @@ import {
   PlusCircle,
   RefreshCw,
   Menu,
+  UserCheck,
 } from 'lucide-react';
 import { API_ENDPOINTS, apiRequest, fetchWithTimeout } from '../../config/api.config';
 import type { IAuthUser } from '../auth/domain/auth.types';
@@ -45,20 +46,39 @@ interface EnrollmentItem {
   created_at?: string;
 }
 
+interface StudentProfile {
+  students_id: string;
+  user_id: string;
+  matricule: string;
+  first_name: string;
+  last_name: string;
+  date_of_birth?: string | null;
+  department?: string | null;
+  level?: string | null;
+  status?: string | null;
+}
+
 export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout }) => {
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('overview');
 
-  // États de données réelles issues des microservices
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
+  const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
+  const [studentForm, setStudentForm] = useState({
+    first_name: user.fullName.split(' ')[0] || '',
+    last_name: user.fullName.split(' ').slice(1).join(' ') || '',
+    date_of_birth: '',
+    department: 'Informatique',
+    level: 'L3',
+  });
+  const [allStudents, setAllStudents] = useState<StudentProfile[]>([]);
   const [courseStudents, setCourseStudents] = useState<Record<string, unknown>[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [adminStats, setAdminStats] = useState<Record<string, unknown> | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Formulaire création de cours (Admin)
   const [newCourse, setNewCourse] = useState({
     code: '',
     title: '',
@@ -68,13 +88,13 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     capacity: 120,
   });
 
-  // Import CSV étudiants (Admin)
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [csvDefaultPwd, setCsvDefaultPwd] = useState('Campus2026!');
 
   const navItemsByRole: Record<IAuthUser['role'], ISidebarNavItem[]> = {
     etudiant: [
       { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
+      { id: 'profile', label: 'Mon Dossier Étudiant', icon: UserCheck, badge: 'PROFIL' },
       { id: 'courses', label: 'Catalogue des UE', icon: BookOpen, badge: 'ACTIF' },
       { id: 'enrollments', label: 'Mes Inscriptions', icon: ClipboardCheck, hasNotificationDot: true },
       { id: 'grades', label: 'Notes & Résultats', icon: GraduationCap },
@@ -89,6 +109,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     ],
     admin: [
       { id: 'overview', label: 'Supervision', icon: BarChart3 },
+      { id: 'students', label: 'Annuaire Étudiants', icon: Users },
       { id: 'courses', label: 'Gestion des UE', icon: BookOpen, badge: 'CRUD' },
       { id: 'import', label: 'Import Étudiants CSV', icon: Upload },
       { id: 'security', label: 'Sécurité & Biométrie', icon: ShieldCheck, dividerBefore: true },
@@ -105,7 +126,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     setLoadingData(true);
     setFeedback(null);
 
-    // 1. Charger les cours depuis course-service
     const coursesRes = await apiRequest<CourseItem[] | { items?: CourseItem[] }>(
       API_ENDPOINTS.COURSES_BASE_URL
     );
@@ -119,24 +139,40 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
       }
     }
 
-    // 2. Données spécifiques au rôle
     if (user.role === 'etudiant') {
-      const enrRes = await apiRequest<EnrollmentItem[] | { enrollments?: EnrollmentItem[] }>(
-        `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/student/${encodeURIComponent(user.id)}`
-      );
+      const [enrRes, stuRes] = await Promise.all([
+        apiRequest<EnrollmentItem[] | { enrollments?: EnrollmentItem[] }>(
+          `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/student/${encodeURIComponent(user.id)}`
+        ),
+        apiRequest<StudentProfile>(
+          `${API_ENDPOINTS.STUDENTS_BASE_URL}/user/${encodeURIComponent(user.id)}`
+        ),
+      ]);
+
       if (enrRes.ok && enrRes.data) {
         const list = Array.isArray(enrRes.data)
           ? enrRes.data
           : enrRes.data.enrollments ?? [];
         setEnrollments(list);
       }
-    } else if (user.role === 'admin') {
-      const statsRes = await apiRequest<Record<string, unknown>>(
-        `${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/stats`
-      );
-      if (statsRes.ok && statsRes.data) {
-        setAdminStats(statsRes.data);
+
+      if (stuRes.ok && stuRes.data) {
+        setStudentProfile(stuRes.data);
+        setStudentForm({
+          first_name: stuRes.data.first_name || '',
+          last_name: stuRes.data.last_name || '',
+          date_of_birth: stuRes.data.date_of_birth ? stuRes.data.date_of_birth.slice(0, 10) : '',
+          department: stuRes.data.department || 'Informatique',
+          level: stuRes.data.level || 'L3',
+        });
       }
+    } else if (user.role === 'admin') {
+      const [statsRes, studentsRes] = await Promise.all([
+        apiRequest<Record<string, unknown>>(`${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/stats`),
+        apiRequest<StudentProfile[]>(`${API_ENDPOINTS.STUDENTS_BASE_URL}`),
+      ]);
+      if (statsRes.ok && statsRes.data) setAdminStats(statsRes.data);
+      if (studentsRes.ok && Array.isArray(studentsRes.data)) setAllStudents(studentsRes.data);
     }
 
     setLoadingData(false);
@@ -145,6 +181,53 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
   useEffect(() => {
     loadDashboardData();
   }, [loadDashboardData]);
+
+  const handleSaveStudentProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+
+    if (studentProfile) {
+      const res = await apiRequest<StudentProfile>(
+        `${API_ENDPOINTS.STUDENTS_BASE_URL}/${studentProfile.students_id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            first_name: studentForm.first_name,
+            last_name: studentForm.last_name,
+            date_of_birth: studentForm.date_of_birth || null,
+            department: studentForm.department,
+            level: studentForm.level,
+          }),
+        }
+      );
+      if (res.ok && res.data) {
+        setStudentProfile(res.data);
+        setFeedback({ type: 'ok', text: 'Dossier étudiant mis à jour avec succès.' });
+      } else {
+        setFeedback({ type: 'err', text: res.error || 'Échec de la mise à jour du profil.' });
+      }
+    } else {
+      const res = await apiRequest<StudentProfile>(`${API_ENDPOINTS.STUDENTS_BASE_URL}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          user_id: user.id,
+          matricule: user.matriculeOrEmail,
+          first_name: studentForm.first_name || 'Étudiant',
+          last_name: studentForm.last_name || 'UY1',
+          date_of_birth: studentForm.date_of_birth || undefined,
+          department: studentForm.department,
+          level: studentForm.level,
+          status: 'ACTIF',
+        }),
+      });
+      if (res.ok && res.data) {
+        setStudentProfile(res.data);
+        setFeedback({ type: 'ok', text: 'Dossier étudiant initialisé avec succès !' });
+      } else {
+        setFeedback({ type: 'err', text: res.error || 'Impossible de créer le dossier étudiant.' });
+      }
+    }
+  };
 
   const handleLoadCourseStudents = async (courseId: string) => {
     setSelectedCourseId(courseId);
@@ -245,7 +328,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Barre latérale rétractable (Pliée = w-16, Dépliée = w-64) */}
       <CollapsibleSidebar
         items={navItems}
         activeId={activeTab}
@@ -256,13 +338,11 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
         roleTitle={roleLabels[user.role]}
       />
 
-      {/* Zone de contenu principale décalée de la largeur du rail (pl-16 permanent, lg:pl-64 si déplié) */}
       <div
         className={`flex-1 min-w-0 pl-16 transition-all duration-200 ${
           sidebarExpanded ? 'lg:pl-64' : 'lg:pl-16'
         }`}
       >
-        {/* Barre supérieure légère */}
         <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -301,7 +381,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
           </div>
         </header>
 
-        {/* Contenu dynamique selon la section sélectionnée */}
         <main className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
           {feedback && (
             <div
@@ -335,17 +414,24 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
                   {user.role === 'etudiant' && (
                     <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
-                      <p className="text-xs font-semibold text-emerald-800 uppercase">Mes Inscriptions</p>
-                      <p className="text-2xl font-bold text-emerald-950 mt-1">{enrollments.length}</p>
-                      <p className="text-xs text-emerald-700 mt-0.5">UE actives ce semestre</p>
+                      <p className="text-xs font-semibold text-emerald-800 uppercase">Dossier Étudiant</p>
+                      <p className="text-lg font-bold text-emerald-950 mt-1">
+                        {studentProfile
+                          ? `${studentProfile.department || 'FS'} • ${studentProfile.level || 'Actif'}`
+                          : 'À compléter'}
+                      </p>
+                      <p className="text-xs text-emerald-700 mt-0.5">
+                        {enrollments.length} inscription(s) enregistrée(s)
+                      </p>
                     </div>
                   )}
 
                   {user.role === 'admin' && (
                     <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
-                      <p className="text-xs font-semibold text-emerald-800 uppercase">Statistiques Inscriptions</p>
-                      <p className="text-sm font-mono text-emerald-950 mt-2">
-                        {adminStats ? JSON.stringify(adminStats) : 'Synchronisé avec enrollment-service'}
+                      <p className="text-xs font-semibold text-emerald-800 uppercase">Effectif Étudiants</p>
+                      <p className="text-2xl font-bold text-emerald-950 mt-1">{allStudents.length}</p>
+                      <p className="text-xs text-emerald-700 mt-0.5">
+                        {adminStats ? 'Statistiques synchronisées' : 'Dossiers dans student-service'}
                       </p>
                     </div>
                   )}
@@ -359,6 +445,153 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* DOSSIER ÉTUDIANT (student-service) */}
+          {activeTab === 'profile' && user.role === 'etudiant' && (
+            <form
+              onSubmit={handleSaveStudentProfile}
+              className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Mon Dossier Étudiant</h3>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Synchronisé avec <code className="font-mono text-xs">/students</code>. Le matricule est verrouillé en lecture seule.
+                  </p>
+                </div>
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  {studentProfile?.status || 'ACTIF'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Matricule (Lecture seule)
+                  </label>
+                  <input
+                    type="text"
+                    disabled
+                    value={studentProfile?.matricule || user.matriculeOrEmail}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-600 font-mono text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Date de naissance
+                  </label>
+                  <input
+                    type="date"
+                    value={studentForm.date_of_birth}
+                    onChange={(e) => setStudentForm({ ...studentForm, date_of_birth: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Prénom</label>
+                  <input
+                    type="text"
+                    required
+                    value={studentForm.first_name}
+                    onChange={(e) => setStudentForm({ ...studentForm, first_name: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Nom</label>
+                  <input
+                    type="text"
+                    required
+                    value={studentForm.last_name}
+                    onChange={(e) => setStudentForm({ ...studentForm, last_name: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Département</label>
+                  <input
+                    type="text"
+                    value={studentForm.department}
+                    onChange={(e) => setStudentForm({ ...studentForm, department: e.target.value })}
+                    placeholder="ex: Informatique, Mathématiques, Physique..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Niveau</label>
+                  <select
+                    value={studentForm.level}
+                    onChange={(e) => setStudentForm({ ...studentForm, level: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="L1">Licence 1 (L1)</option>
+                    <option value="L2">Licence 2 (L2)</option>
+                    <option value="L3">Licence 3 (L3)</option>
+                    <option value="M1">Master 1 (M1)</option>
+                    <option value="M2">Master 2 (M2)</option>
+                    <option value="D">Doctorat</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
+              >
+                {studentProfile ? 'Enregistrer les modifications' : 'Créer mon dossier étudiant'}
+              </button>
+            </form>
+          )}
+
+          {/* ANNUAIRE ÉTUDIANTS (ADMIN) */}
+          {activeTab === 'students' && user.role === 'admin' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+              <h3 className="text-lg font-bold text-slate-900">
+                Annuaire des Étudiants ({allStudents.length})
+              </h3>
+              {allStudents.length === 0 ? (
+                <p className="text-sm text-slate-500">Aucun dossier étudiant trouvé dans student-service.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th className="py-2.5 pr-4">Matricule</th>
+                        <th className="py-2.5 pr-4">Nom complet</th>
+                        <th className="py-2.5 pr-4">Département</th>
+                        <th className="py-2.5 pr-4">Niveau</th>
+                        <th className="py-2.5">Statut</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {allStudents.map((stu) => (
+                        <tr key={stu.students_id}>
+                          <td className="py-2.5 pr-4 font-mono font-semibold text-emerald-800">
+                            {stu.matricule}
+                          </td>
+                          <td className="py-2.5 pr-4">
+                            {stu.first_name} {stu.last_name}
+                          </td>
+                          <td className="py-2.5 pr-4 text-slate-600">{stu.department || '—'}</td>
+                          <td className="py-2.5 pr-4 text-slate-600">{stu.level || '—'}</td>
+                          <td className="py-2.5">
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 text-xs font-semibold">
+                              {stu.status || 'ACTIF'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
