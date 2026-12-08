@@ -9,7 +9,7 @@ import type {
 
 function mapBackendRole(backendRole: string): UserRolePreview {
   const upper = (backendRole || '').toUpperCase();
-  if (upper === 'TEACHER' || upper === 'ENSEIGNANT') return 'enseignant';
+  if (['TEACHER', 'ENSEIGNANT', 'PROFESSOR', 'LECTURER'].includes(upper)) return 'enseignant';
   if (upper === 'ADMIN') return 'admin';
   return 'etudiant';
 }
