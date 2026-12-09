@@ -93,7 +93,6 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
   const [allStudents, setAllStudents] = useState<StudentProfile[]>([]);
   const [courseStudents, setCourseStudents] = useState<Record<string, unknown>[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
-  const [adminStats, setAdminStats] = useState<Record<string, unknown> | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -225,11 +224,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
         setClearance(clrRes.data);
       }
     } else if (user.role === 'admin') {
-      const [statsRes, studentsRes] = await Promise.all([
-        apiRequest<Record<string, unknown>>(`${API_ENDPOINTS.ENROLLMENTS_BASE_URL}/stats`),
-        apiRequest<StudentProfile[]>(`${API_ENDPOINTS.STUDENTS_BASE_URL}`),
-      ]);
-      if (statsRes.ok && statsRes.data) setAdminStats(statsRes.data);
+      const studentsRes = await apiRequest<StudentProfile[]>(`${API_ENDPOINTS.STUDENTS_BASE_URL}`);
       if (studentsRes.ok && Array.isArray(studentsRes.data)) setAllStudents(studentsRes.data);
     }
 
