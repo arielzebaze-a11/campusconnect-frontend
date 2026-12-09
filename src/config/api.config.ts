@@ -7,6 +7,7 @@ export const API_ENDPOINTS = {
   PERFORMANCE_BASE_URL: `${GATEWAY_URL}/api/v1/performance`,
   ENROLLMENTS_BASE_URL: `${GATEWAY_URL}/api/enrollments`,
   STUDENTS_BASE_URL: `${GATEWAY_URL}/students`,
+  LIBRARY_BASE_URL: `${GATEWAY_URL}/api/library`,
 };
 
 export async function fetchWithTimeout(
@@ -51,7 +52,9 @@ export async function apiRequest<T>(
         parsed && typeof parsed === 'object' && 'detail' in parsed
           ? String((parsed as { detail: unknown }).detail)
           : parsed && typeof parsed === 'object' && 'message' in parsed
-            ? String((parsed as { message: unknown }).message)
+            ? Array.isArray((parsed as { message: unknown }).message)
+              ? (parsed as { message: string[] }).message.join(', ')
+              : String((parsed as { message: unknown }).message)
             : parsed && typeof parsed === 'object' && 'error' in parsed
               ? String((parsed as { error: unknown }).error)
               : `Erreur HTTP ${res.status}`;
