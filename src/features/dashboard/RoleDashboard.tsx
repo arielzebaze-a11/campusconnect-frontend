@@ -19,6 +19,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   ExternalLink,
+  CalendarClock,
+  RotateCcw,
 } from 'lucide-react';
 import { API_ENDPOINTS, apiRequest, fetchWithTimeout } from '../../config/api.config';
 import type { IAuthUser } from '../auth/domain/auth.types';
@@ -77,6 +79,26 @@ interface LibraryResource {
   availableCopies: number;
 }
 
+interface LibraryLoan {
+  id: number;
+  userId: string;
+  studentMatricule?: string | null;
+  userRole: string;
+  borrowedAt: string;
+  dueDate: string;
+  returnedAt?: string | null;
+  fineAmount: number;
+  status: 'RESERVED' | 'ACTIVE' | 'OVERDUE' | 'CLOSED';
+  copy?: {
+    barcode: string;
+    resource?: {
+      title: string;
+      author: string;
+      isbnOrCode: string;
+    };
+  };
+}
+
 interface ClearanceInfo {
   studentMatricule: string;
   isCleared: boolean;
@@ -98,10 +120,11 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
   // États Bibliothèque (library-service)
   const [libraryResources, setLibraryResources] = useState<LibraryResource[]>([]);
+  const [userLoans, setUserLoans] = useState<LibraryLoan[]>([]);
+  const [allLoans, setAllLoans] = useState<LibraryLoan[]>([]);
   const [libraryQuery, setLibraryQuery] = useState('');
   const [clearance, setClearance] = useState<ClearanceInfo | null>(null);
   const [clearanceLookupMatricule, setClearanceLookupMatricule] = useState('');
-  const [returnLoanId, setReturnLoanId] = useState('');
   const [newResource, setNewResource] = useState({
     isbnOrCode: '',
     title: '',
@@ -139,7 +162,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
       { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
       { id: 'courses', label: 'Catalogue des UE', icon: BookOpen, badge: 'ACTIF' },
       { id: 'enrollments', label: 'Mes Inscriptions', icon: ClipboardCheck, hasNotificationDot: true },
-      { id: 'library', label: 'Bibliothèque BU', icon: Library, badge: 'NEW' },
+      { id: 'library', label: 'Bibliothèque BU', icon: Library, badge: 'BU' },
       { id: 'grades', label: 'Notes & Résultats', icon: GraduationCap },
       { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
@@ -147,7 +170,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
       { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
       { id: 'courses', label: 'Mes Enseignements', icon: BookOpen },
       { id: 'students', label: 'Étudiants inscrits', icon: Users, hasNotificationDot: true },
-      { id: 'library', label: 'Bibliothèque BU', icon: Library },
+      { id: 'library', label: 'Bibliothèque BU', icon: Library, badge: 'BU' },
       { id: 'grades', label: 'Évaluations & Notes', icon: GraduationCap },
       { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
@@ -155,7 +178,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
       { id: 'overview', label: 'Supervision', icon: BarChart3 },
       { id: 'students', label: 'Annuaire Étudiants', icon: Users },
       { id: 'courses', label: 'Gestion des UE', icon: BookOpen, badge: 'CRUD' },
-      { id: 'library', label: 'Bibliothèque BU', icon: Library },
+      { id: 'library', label: 'Bibliothèque BU', icon: Library, badge: 'BU' },
       { id: 'import', label: 'Import Étudiants CSV', icon: Upload },
       { id: 'security', label: 'Mon Profil & Sécurité', icon: ShieldCheck, dividerBefore: true },
     ],
@@ -167,15 +190,33 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     admin: 'Administration FS-UY1',
   };
 
-  const loadLibraryResources = useCallback(async (q = '') => {
-    const url = q.trim()
-      ? `${API_ENDPOINTS.LIBRARY_BASE_URL}/resources?q=${encodeURIComponent(q.trim())}`
-      : `${API_ENDPOINTS.LIBRARY_BASE_URL}/resources`;
-    const res = await apiRequest<LibraryResource[]>(url);
-    if (res.ok && Array.isArray(res.data)) {
-      setLibraryResources(res.data);
-    }
-  }, []);
+  const loadLibraryData = useCallback(
+    async (q = '') => {
+      const url = q.trim()
+        ? `${API_ENDPOINTS.LIBRARY_BASE_URL}/resources?q=${encodeURIComponent(q.trim())}`
+        : `${API_ENDPOINTS.LIBRARY_BASE_URL}/resources`;
+
+      const res = await apiRequest<LibraryResource[]>(url);
+      if (res.ok && Array.isArray(res.data)) {
+        setLibraryResources(res.data);
+      }
+
+      if (user.role === 'admin') {
+        const loansRes = await apiRequest<LibraryLoan[]>(`${API_ENDPOINTS.LIBRARY_BASE_URL}/loans`);
+        if (loansRes.ok && Array.isArray(loansRes.data)) {
+          setAllLoans(loansRes.data);
+        }
+      } else {
+        const myLoansRes = await apiRequest<LibraryLoan[]>(
+          `${API_ENDPOINTS.LIBRARY_BASE_URL}/loans/user/${encodeURIComponent(user.id)}`
+        );
+        if (myLoansRes.ok && Array.isArray(myLoansRes.data)) {
+          setUserLoans(myLoansRes.data);
+        }
+      }
+    },
+    [user.id, user.role]
+  );
 
   const loadDashboardData = useCallback(async () => {
     setLoadingData(true);
@@ -183,7 +224,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
 
     const [coursesRes] = await Promise.all([
       apiRequest<CourseItem[] | { items?: CourseItem[] }>(API_ENDPOINTS.COURSES_BASE_URL),
-      loadLibraryResources(''),
+      loadLibraryData(''),
     ]);
 
     if (coursesRes.ok && coursesRes.data) {
@@ -229,7 +270,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     }
 
     setLoadingData(false);
-  }, [user.id, user.role, user.matriculeOrEmail, selectedCourseId, loadLibraryResources]);
+  }, [user.id, user.role, user.matriculeOrEmail, selectedCourseId, loadLibraryData]);
 
   useEffect(() => {
     loadDashboardData();
@@ -253,16 +294,39 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     if (res.ok && res.data) {
       setFeedback({
         type: 'ok',
-        text: `Emprunt validé (N° prêt #${res.data.id}${
-          res.data.dueDate ? ` — retour avant le ${new Date(res.data.dueDate).toLocaleDateString('fr-FR')}` : ''
+        text: `Emprunt validé (Prêt #${res.data.id}${
+          res.data.dueDate
+            ? ` — retour avant le ${new Date(res.data.dueDate).toLocaleDateString('fr-FR')}`
+            : ''
         }).`,
       });
-      loadLibraryResources(libraryQuery);
+      loadLibraryData(libraryQuery);
     } else {
       setFeedback({
         type: 'err',
         text: res.error || 'Impossible d’emprunter cette ressource.',
       });
+    }
+  };
+
+  const handleRenewLoan = async (loanId: number) => {
+    setFeedback(null);
+    const res = await apiRequest<{ dueDate?: string }>(
+      `${API_ENDPOINTS.LIBRARY_BASE_URL}/loans/${loanId}/renew`,
+      { method: 'PATCH' }
+    );
+    if (res.ok) {
+      setFeedback({
+        type: 'ok',
+        text: `Emprunt #${loanId} prolongé de 7 jours${
+          res.data?.dueDate
+            ? ` (nouvelle échéance : ${new Date(res.data.dueDate).toLocaleDateString('fr-FR')})`
+            : ''
+        }.`,
+      });
+      loadLibraryData(libraryQuery);
+    } else {
+      setFeedback({ type: 'err', text: res.error || 'Prolongation impossible.' });
     }
   };
 
@@ -293,18 +357,16 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
         digitalUrl: '',
         totalCopies: 3,
       });
-      loadLibraryResources(libraryQuery);
+      loadLibraryData(libraryQuery);
     } else {
       setFeedback({ type: 'err', text: res.error || 'Erreur lors de l’ajout de la ressource.' });
     }
   };
 
-  const handleReturnLoan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!returnLoanId.trim()) return;
+  const handleReturnLoanById = async (loanId: number) => {
     setFeedback(null);
     const res = await apiRequest<{ fineAmount?: number }>(
-      `${API_ENDPOINTS.LIBRARY_BASE_URL}/loans/${encodeURIComponent(returnLoanId.trim())}/return`,
+      `${API_ENDPOINTS.LIBRARY_BASE_URL}/loans/${loanId}/return`,
       { method: 'PATCH' }
     );
     if (res.ok) {
@@ -313,11 +375,10 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
         type: 'ok',
         text:
           fine > 0
-            ? `Retour enregistré avec pénalité de retard : ${fine} FCFA.`
-            : 'Retour enregistré sans pénalité.',
+            ? `Retour du prêt #${loanId} enregistré avec pénalité de retard : ${fine} FCFA.`
+            : `Retour du prêt #${loanId} enregistré sans pénalité.`,
       });
-      setReturnLoanId('');
-      loadLibraryResources(libraryQuery);
+      loadLibraryData(libraryQuery);
     } else {
       setFeedback({ type: 'err', text: res.error || 'Impossible d’enregistrer le retour.' });
     }
@@ -334,6 +395,20 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
       setClearance(res.data);
     } else {
       setFeedback({ type: 'err', text: res.error || 'Matricule introuvable dans la bibliothèque.' });
+    }
+  };
+
+  const handleReleaseClearance = async (matricule: string) => {
+    setFeedback(null);
+    const res = await apiRequest<ClearanceInfo>(
+      `${API_ENDPOINTS.LIBRARY_BASE_URL}/clearance/${encodeURIComponent(matricule)}/clear`,
+      { method: 'PATCH' }
+    );
+    if (res.ok && res.data) {
+      setClearance(res.data);
+      setFeedback({ type: 'ok', text: `Quitus débloqué pour le matricule ${matricule}.` });
+    } else {
+      setFeedback({ type: 'err', text: res.error || 'Impossible de lever le blocage.' });
     }
   };
 
@@ -486,6 +561,9 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
     COURSE_HANDOUT: 'Polycopié de cours',
     THESIS: 'Mémoire / Thèse',
   };
+
+  const activeUserLoans = userLoans.filter((l) => l.status !== 'CLOSED');
+  const activeAllLoans = allLoans.filter((l) => l.status !== 'CLOSED');
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -643,154 +721,276 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                 </div>
               )}
 
-              {/* Actions Administration : Ajout d'ouvrage, Retour d'emprunt & Quitus */}
+              {/* Mes Emprunts en cours (Étudiant & Enseignant) */}
+              {(user.role === 'etudiant' || user.role === 'enseignant') && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-bold text-slate-900">
+                      Mes Emprunts en cours ({activeUserLoans.length})
+                    </h3>
+                    <span className="text-xs text-slate-500">
+                      {user.role === 'enseignant' ? 'Quota Enseignant : 30 jours' : 'Quota Étudiant : 14 jours'}
+                    </span>
+                  </div>
+
+                  {activeUserLoans.length === 0 ? (
+                    <p className="text-sm text-slate-500">
+                      Vous n’avez aucun ouvrage emprunté actuellement.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {activeUserLoans.map((loan) => {
+                        const isOverdue =
+                          loan.status === 'OVERDUE' || new Date(loan.dueDate) < new Date();
+                        return (
+                          <div
+                            key={loan.id}
+                            className="py-3.5 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  Prêt #{loan.id}
+                                </span>
+                                <span
+                                  className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                                    isOverdue
+                                      ? 'bg-red-50 text-red-700'
+                                      : 'bg-emerald-50 text-emerald-800'
+                                  }`}
+                                >
+                                  {isOverdue ? 'En retard' : 'En cours'}
+                                </span>
+                              </div>
+                              <p className="text-sm font-bold text-slate-900 mt-1">
+                                {loan.copy?.resource?.title || `Exemplaire ${loan.copy?.barcode}`}
+                              </p>
+                              <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                                <CalendarClock className="w-3.5 h-3.5" />
+                                À retourner avant le{' '}
+                                <strong>{new Date(loan.dueDate).toLocaleDateString('fr-FR')}</strong>
+                              </p>
+                            </div>
+
+                            {!isOverdue && (
+                              <button
+                                type="button"
+                                onClick={() => handleRenewLoan(loan.id)}
+                                className="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> Prolonger (+7j)
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Actions Administration : Ajout d'ouvrage, Tableau des prêts & Quitus */}
               {user.role === 'admin' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <form
-                    onSubmit={handleCreateLibraryResource}
-                    className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
-                  >
-                    <div className="flex items-center gap-2 font-bold text-slate-900">
-                      <PlusCircle className="w-5 h-5 text-emerald-700" />
-                      <h3>Ajouter un ouvrage / polycopié</h3>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <input
-                        type="text"
-                        required
-                        placeholder="ISBN ou Cote (ex: ISBN-978-210)"
-                        value={newResource.isbnOrCode}
-                        onChange={(e) => setNewResource({ ...newResource, isbnOrCode: e.target.value })}
-                        className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Auteur(s)"
-                        value={newResource.author}
-                        onChange={(e) => setNewResource({ ...newResource, author: e.target.value })}
-                        className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Titre de la ressource"
-                        value={newResource.title}
-                        onChange={(e) => setNewResource({ ...newResource, title: e.target.value })}
-                        className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
-                      />
-                      <select
-                        value={newResource.category}
-                        onChange={(e) =>
-                          setNewResource({
-                            ...newResource,
-                            category: e.target.value as LibraryResource['category'],
-                          })
-                        }
-                        className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                      >
-                        <option value="BOOK">Ouvrage (Livre)</option>
-                        <option value="COURSE_HANDOUT">Polycopié de cours</option>
-                        <option value="THESIS">Mémoire / Thèse</option>
-                      </select>
-                      <select
-                        value={newResource.resourceType}
-                        onChange={(e) =>
-                          setNewResource({
-                            ...newResource,
-                            resourceType: e.target.value as LibraryResource['resourceType'],
-                          })
-                        }
-                        className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                      >
-                        <option value="PHYSICAL">Exemplaire Physique</option>
-                        <option value="DIGITAL">Ressource Numérique (PDF)</option>
-                      </select>
-                      {newResource.resourceType === 'DIGITAL' ? (
-                        <input
-                          type="url"
-                          placeholder="URL du PDF numérique"
-                          value={newResource.digitalUrl}
-                          onChange={(e) => setNewResource({ ...newResource, digitalUrl: e.target.value })}
-                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
-                        />
-                      ) : (
-                        <input
-                          type="number"
-                          min={1}
-                          placeholder="Nombre d'exemplaires"
-                          value={newResource.totalCopies}
-                          onChange={(e) =>
-                            setNewResource({ ...newResource, totalCopies: Number(e.target.value) })
-                          }
-                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
-                        />
-                      )}
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
-                    >
-                      Enregistrer dans le catalogue
-                    </button>
-                  </form>
-
-                  <div className="space-y-6">
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <form
-                      onSubmit={handleReturnLoan}
-                      className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3"
+                      onSubmit={handleCreateLibraryResource}
+                      className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
                     >
-                      <h3 className="font-bold text-slate-900">Enregistrer un retour d’ouvrage</h3>
-                      <div className="flex gap-2">
-                        <input
-                          type="number"
-                          required
-                          placeholder="Numéro de prêt (ex: 1)"
-                          value={returnLoanId}
-                          onChange={(e) => setReturnLoanId(e.target.value)}
-                          className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                        />
-                        <button
-                          type="submit"
-                          className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer"
-                        >
-                          Valider le retour
-                        </button>
+                      <div className="flex items-center gap-2 font-bold text-slate-900">
+                        <PlusCircle className="w-5 h-5 text-emerald-700" />
+                        <h3>Ajouter un ouvrage / polycopié</h3>
                       </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          required
+                          placeholder="ISBN ou Cote (ex: ISBN-978-210)"
+                          value={newResource.isbnOrCode}
+                          onChange={(e) => setNewResource({ ...newResource, isbnOrCode: e.target.value })}
+                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Auteur(s)"
+                          value={newResource.author}
+                          onChange={(e) => setNewResource({ ...newResource, author: e.target.value })}
+                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Titre de la ressource"
+                          value={newResource.title}
+                          onChange={(e) => setNewResource({ ...newResource, title: e.target.value })}
+                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
+                        />
+                        <select
+                          value={newResource.category}
+                          onChange={(e) =>
+                            setNewResource({
+                              ...newResource,
+                              category: e.target.value as LibraryResource['category'],
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                        >
+                          <option value="BOOK">Ouvrage (Livre)</option>
+                          <option value="COURSE_HANDOUT">Polycopié de cours</option>
+                          <option value="THESIS">Mémoire / Thèse</option>
+                        </select>
+                        <select
+                          value={newResource.resourceType}
+                          onChange={(e) =>
+                            setNewResource({
+                              ...newResource,
+                              resourceType: e.target.value as LibraryResource['resourceType'],
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                        >
+                          <option value="PHYSICAL">Exemplaire Physique</option>
+                          <option value="DIGITAL">Ressource Numérique (PDF)</option>
+                        </select>
+                        {newResource.resourceType === 'DIGITAL' ? (
+                          <input
+                            type="url"
+                            placeholder="URL du PDF numérique"
+                            value={newResource.digitalUrl}
+                            onChange={(e) => setNewResource({ ...newResource, digitalUrl: e.target.value })}
+                            className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
+                          />
+                        ) : (
+                          <input
+                            type="number"
+                            min={1}
+                            placeholder="Nombre d'exemplaires"
+                            value={newResource.totalCopies}
+                            onChange={(e) =>
+                              setNewResource({ ...newResource, totalCopies: Number(e.target.value) })
+                            }
+                            className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm sm:col-span-2"
+                          />
+                        )}
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
+                      >
+                        Enregistrer dans le catalogue
+                      </button>
                     </form>
 
                     <form
                       onSubmit={handleCheckClearance}
-                      className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3"
+                      className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4 flex flex-col justify-between"
                     >
-                      <h3 className="font-bold text-slate-900">Vérifier le quitus d’un étudiant</h3>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          required
-                          placeholder="Matricule (ex: 23U2650)"
-                          value={clearanceLookupMatricule}
-                          onChange={(e) => setClearanceLookupMatricule(e.target.value)}
-                          className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
-                        />
-                        <button
-                          type="submit"
-                          className="px-4 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer"
-                        >
-                          Vérifier
-                        </button>
-                      </div>
-                      {clearance && (
-                        <p className="text-xs font-semibold text-slate-700">
-                          {clearance.studentMatricule} :{' '}
-                          {clearance.isCleared
-                            ? 'Quitus OK (Aucun blocage)'
-                            : `Bloqué (${clearance.blockingReason || 'Prêt en retard'})`}
+                      <div className="space-y-3">
+                        <h3 className="font-bold text-slate-900">Contrôle & Déblocage Quitus Étudiant</h3>
+                        <p className="text-xs text-slate-500">
+                          Vérifiez la situation bibliothèque d’un étudiant avant délivrance d’acte académique ou débloquez-le après règlement d’amende.
                         </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            required
+                            placeholder="Matricule (ex: 23U2650)"
+                            value={clearanceLookupMatricule}
+                            onChange={(e) => setClearanceLookupMatricule(e.target.value)}
+                            className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                          />
+                          <button
+                            type="submit"
+                            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer"
+                          >
+                            Vérifier
+                          </button>
+                        </div>
+                      </div>
+
+                      {clearance && (
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-bold text-slate-900">
+                              {clearance.studentMatricule} :{' '}
+                              {clearance.isCleared ? 'Quitus OK' : 'Quitus Bloqué'}
+                            </p>
+                            {clearance.blockingReason && (
+                              <p className="text-xs text-red-600 mt-0.5">{clearance.blockingReason}</p>
+                            )}
+                          </div>
+                          {!clearance.isCleared && (
+                            <button
+                              type="button"
+                              onClick={() => handleReleaseClearance(clearance.studentMatricule)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Débloquer
+                            </button>
+                          )}
+                        </div>
                       )}
                     </form>
+                  </div>
+
+                  {/* Tableau des emprunts actifs (Admin) */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                    <h3 className="text-lg font-bold text-slate-900">
+                      Prêts actifs en circulation ({activeAllLoans.length})
+                    </h3>
+                    {activeAllLoans.length === 0 ? (
+                      <p className="text-sm text-slate-500">Aucun emprunt actif actuellement.</p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                              <th className="py-2.5 pr-3">Prêt</th>
+                              <th className="py-2.5 pr-3">Ouvrage / Cote</th>
+                              <th className="py-2.5 pr-3">Emprunteur</th>
+                              <th className="py-2.5 pr-3">Échéance</th>
+                              <th className="py-2.5 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {activeAllLoans.map((loan) => (
+                              <tr key={loan.id}>
+                                <td className="py-2.5 pr-3 font-mono font-bold">#{loan.id}</td>
+                                <td className="py-2.5 pr-3">
+                                  <p className="font-semibold text-slate-900">
+                                    {loan.copy?.resource?.title || 'Ouvrage'}
+                                  </p>
+                                  <p className="text-xs font-mono text-slate-500">
+                                    {loan.copy?.barcode}
+                                  </p>
+                                </td>
+                                <td className="py-2.5 pr-3 text-xs">
+                                  <span className="font-mono font-semibold">
+                                    {loan.studentMatricule || loan.userId}
+                                  </span>{' '}
+                                  <span className="text-slate-500">({loan.userRole})</span>
+                                </td>
+                                <td className="py-2.5 pr-3 text-xs">
+                                  {new Date(loan.dueDate).toLocaleDateString('fr-FR')}
+                                </td>
+                                <td className="py-2.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReturnLoanById(loan.id)}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Valider le retour
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -810,7 +1010,7 @@ export const RoleDashboard: React.FC<IRoleDashboardProps> = ({ user, onLogout })
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      loadLibraryResources(libraryQuery);
+                      loadLibraryData(libraryQuery);
                     }}
                     className="flex items-center gap-2 w-full sm:w-auto"
                   >
